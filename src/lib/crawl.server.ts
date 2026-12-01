@@ -22,11 +22,19 @@ type FirecrawlCrawlResult = {
   error?: string;
 };
 
+type FirecrawlMapResult = {
+  success?: boolean;
+  links?: Array<string | { url?: string }>;
+  error?: string;
+};
+
 function firecrawlHeaders(): HeadersInit | null {
   const connectionKey = process.env["FIRECRAWL_API_KEY"];
-  if (!connectionKey) return null;
+  const lovableApiKey = process.env["LOVABLE_API_KEY"];
+  if (!connectionKey || !lovableApiKey) return null;
   return {
-    Authorization: `Bearer ${connectionKey}`,
+    Authorization: `Bearer ${lovableApiKey}`,
+    "X-Connection-Api-Key": connectionKey,
     "Content-Type": "application/json",
   };
 }
@@ -46,6 +54,130 @@ async function firecrawlRequest(path: string, init?: RequestInit): Promise<Firec
   const body = await response.text();
   if (!response.ok) throw new Error(`Full-site reader failed [${response.status}]: ${body}`);
   return JSON.parse(body) as FirecrawlCrawlResult;
+}
+
+function firecrawlNextPath(next: string): string {
+  const nextUrl = new URL(next, `${FIRECRAWL_GATEWAY}/`);
+  return `${nextUrl.pathname.replace(/^\/v2/, "")}${nextUrl.search}`;
+}
+
+function pagesFromFirecrawlDocuments(
+  documents: FirecrawlDocument[],
+  startUrl: string,
+  maxPages: number,
+): CrawledPage[] {
+  const origin = new URL(startUrl);
+  const seen = new Set<string>();
+  const pages: CrawledPage[] = [];
+
+  for (const document of documents) {
+    const source = document.metadata?.sourceURL ?? document.metadata?.url ?? startUrl;
+    let url: URL;
+    try {
+      url = new URL(source, startUrl);
+    } catch {
+      continue;
+    }
+    if (!sameSite(url, origin) || (document.metadata?.statusCode ?? 200) >= 400) continue;
+    url.hash = "";
+    const cleanUrl = url.href.replace(/\/$/, "") || origin.origin;
+    if (seen.has(cleanUrl)) continue;
+    const text = (document.markdown ?? extractContent(document.html ?? "").text).trim();
+    if (text.length < 40) continue;
+    seen.add(cleanUrl);
+    pages.push({
+      url: cleanUrl,
+      title: document.metadata?.title?.trim() || cleanUrl,
+      text,
+    });
+    if (pages.length >= maxPages) break;
+  }
+
+  return pages;
+}
+
+function normalizeMappedUrls(
+  links: Array<string | { url?: string }>,
+  startUrl: string,
+  maxPages: number,
+): string[] {
+  const origin = new URL(startUrl);
+  const urls = new Set<string>();
+
+  const addUrl = (rawUrl: string) => {
+    try {
+      const url = new URL(rawUrl, startUrl);
+      if (!sameSite(url, origin) || SKIP_EXT.test(url.pathname)) return;
+      url.hash = "";
+      urls.add(url.href.replace(/\/$/, "") || origin.origin);
+    } catch {
+      // Ignore malformed URLs returned by the reader.
+    }
+  };
+
+  addUrl(startUrl);
+  for (const link of links) {
+    const url = typeof link === "string" ? link : link.url;
+    if (url) addUrl(url);
+    if (urls.size >= maxPages) break;
+  }
+
+  return [...urls].slice(0, maxPages);
+}
+
+async function crawlWithFirecrawlMap(startUrl: string, maxPages: number): Promise<CrawledPage[]> {
+  const mapped = (await firecrawlRequest("/map", {
+    method: "POST",
+    body: JSON.stringify({
+      url: startUrl,
+      limit: Math.min(maxPages, 5000),
+      includeSubdomains: false,
+    }),
+  })) as FirecrawlMapResult;
+  if (mapped.success === false) throw new Error(mapped.error || "Full-site reader could not map this website.");
+
+  const urls = normalizeMappedUrls(mapped.links ?? [], startUrl, maxPages);
+  if (urls.length === 0) return [];
+
+  let result = await firecrawlRequest("/batch/scrape", {
+    method: "POST",
+    body: JSON.stringify({
+      urls,
+      formats: ["markdown"],
+      onlyMainContent: true,
+      waitFor: 2000,
+    }),
+  });
+  if (result.success === false) throw new Error(result.error || "Full-site reader could not read the mapped pages.");
+
+  const documents = [...(result.data ?? [])];
+  let next = result.next;
+  if (result.id && result.status !== "completed") {
+    const deadline = Date.now() + 50000;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      result = await firecrawlRequest(`/batch/scrape/${encodeURIComponent(result.id)}`);
+      documents.push(...(result.data ?? []));
+      next = result.next;
+      if (result.status === "completed") break;
+      if (result.status === "failed" || result.status === "cancelled") {
+        throw new Error(result.error || "Full-site reader could not finish these pages.");
+      }
+    }
+  }
+
+  if (result.status !== "completed" && documents.length < urls.length) {
+    throw new Error("Full-site reading is still taking too long to finish every discovered page.");
+  }
+
+  while (next && documents.length < urls.length) {
+    const page = await firecrawlRequest(firecrawlNextPath(next));
+    if (page.success === false) throw new Error(page.error || "Full-site reader could not return all page results.");
+    documents.push(...(page.data ?? []));
+    next = page.next;
+  }
+
+  return pagesFromFirecrawlDocuments(documents, startUrl, maxPages);
 }
 
 async function crawlWithFirecrawl(startUrl: string, maxPages: number): Promise<CrawledPage[]> {
@@ -87,32 +219,7 @@ async function crawlWithFirecrawl(startUrl: string, maxPages: number): Promise<C
     next = page.next;
   }
 
-  const origin = new URL(startUrl).origin;
-  const seen = new Set<string>();
-  const pages: CrawledPage[] = [];
-  for (const document of documents) {
-    const source = document.metadata?.sourceURL ?? document.metadata?.url ?? startUrl;
-    let url: URL;
-    try {
-      url = new URL(source, startUrl);
-    } catch {
-      continue;
-    }
-    if (!sameSite(url, new URL(origin)) || (document.metadata?.statusCode ?? 200) >= 400) continue;
-    url.hash = "";
-    const cleanUrl = url.href.replace(/\/$/, "");
-    if (seen.has(cleanUrl)) continue;
-    const text = (document.markdown ?? extractContent(document.html ?? "").text).trim();
-    if (text.length < 40) continue;
-    seen.add(cleanUrl);
-    pages.push({
-      url: cleanUrl || origin,
-      title: document.metadata?.title?.trim() || cleanUrl || origin,
-      text,
-    });
-    if (pages.length >= maxPages) break;
-  }
-  return pages;
+  return pagesFromFirecrawlDocuments(documents, startUrl, maxPages);
 }
 
 export function normalizeDomain(raw: string): string {
@@ -280,6 +387,16 @@ export async function crawlSite(
   onProgress?: (count: number) => void,
 ): Promise<CrawledPage[]> {
   try {
+    const mappedPages = await crawlWithFirecrawlMap(startUrl, maxPages);
+    if (mappedPages.length > 0) {
+      onProgress?.(mappedPages.length);
+      return mappedPages;
+    }
+  } catch (error) {
+    console.warn("Full-site mapping unavailable; trying recursive reading.", error);
+  }
+
+  try {
     const completePages = await crawlWithFirecrawl(startUrl, maxPages);
     if (completePages.length > 0) {
       onProgress?.(completePages.length);
@@ -425,17 +542,16 @@ export async function buildChunkRows(
     }
   }
 
-  const capped = pending.slice(0, 1200);
-  if (capped.length === 0) return [];
+  if (pending.length === 0) return [];
 
   const existingEmbeddings = new Map(
     existingRows.map((row) => [row.content, typeof row.embedding === "string" ? row.embedding : JSON.stringify(row.embedding)]),
   );
-  const missing = capped.filter((item) => !existingEmbeddings.has(item.content));
+  const missing = pending.filter((item) => !existingEmbeddings.has(item.content));
   const generated = missing.length > 0 ? await embedTexts(missing.map((item) => item.content)) : [];
   const generatedByContent = new Map(missing.map((item, index) => [item.content, JSON.stringify(generated[index] ?? [])]));
 
-  return capped.map((item) => ({
+  return pending.map((item) => ({
     bot_id: botId,
     url: item.url,
     title: item.title,

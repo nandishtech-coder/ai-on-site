@@ -83,7 +83,7 @@ export const crawlBot = createServerFn({ method: "POST" })
     if (botError || !bot) throw new Error("Chatbot not found.");
 
     const plan = getPlan(bot.plan);
-    const maxPages = Math.min(plan.pages, 200);
+    const maxPages = plan.pages;
 
     const setStage = async (stage: string, extra: Record<string, unknown> = {}) => {
       await context.supabase
