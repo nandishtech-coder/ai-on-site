@@ -152,11 +152,12 @@ async function crawlWithFirecrawlMap(startUrl: string, maxPages: number): Promis
 
   const documents = [...(result.data ?? [])];
   let next = result.next;
-  if (result.id && result.status !== "completed") {
+  const batchId = result.id;
+  if (batchId && result.status !== "completed") {
     const deadline = Date.now() + 50000;
     while (Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 1500));
-      result = await firecrawlRequest(`/batch/scrape/${encodeURIComponent(result.id)}`);
+      result = await firecrawlRequest(`/batch/scrape/${encodeURIComponent(batchId)}`);
       documents.push(...(result.data ?? []));
       next = result.next;
       if (result.status === "completed") break;
