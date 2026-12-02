@@ -43,6 +43,13 @@ function sameSite(left: URL, right: URL): boolean {
   return left.protocol === right.protocol && left.hostname.replace(/^www\./i, "") === right.hostname.replace(/^www\./i, "");
 }
 
+function canonicalPageUrl(url: URL): string {
+  const canonical = new URL(url.href);
+  canonical.hostname = canonical.hostname.replace(/^www\./i, "");
+  canonical.hash = "";
+  return canonical.href.replace(/\/$/, "") || canonical.origin;
+}
+
 async function firecrawlRequest(path: string, init?: RequestInit): Promise<FirecrawlCrawlResult> {
   const headers = firecrawlHeaders();
   if (!headers) throw new Error("Full-site reader is not configured.");
@@ -79,8 +86,7 @@ function pagesFromFirecrawlDocuments(
       continue;
     }
     if (!sameSite(url, origin) || (document.metadata?.statusCode ?? 200) >= 400) continue;
-    url.hash = "";
-    const cleanUrl = url.href.replace(/\/$/, "") || origin.origin;
+    const cleanUrl = canonicalPageUrl(url);
     if (seen.has(cleanUrl)) continue;
     const text = (document.markdown ?? extractContent(document.html ?? "").text).trim();
     if (text.length < 40) continue;
@@ -108,8 +114,7 @@ function normalizeMappedUrls(
     try {
       const url = new URL(rawUrl, startUrl);
       if (!sameSite(url, origin) || SKIP_EXT.test(url.pathname)) return;
-      url.hash = "";
-      urls.add(url.href.replace(/\/$/, "") || origin.origin);
+      urls.add(canonicalPageUrl(url));
     } catch {
       // Ignore malformed URLs returned by the reader.
     }
@@ -342,7 +347,7 @@ async function urlsFromSitemap(origin: string, limit: number): Promise<string[]>
       try {
         const url = new URL(loc);
         if (!sameSite(url, new URL(origin)) || SKIP_EXT.test(url.pathname)) continue;
-        const clean = `${url.origin}${url.pathname}`;
+        const clean = canonicalPageUrl(url);
         if (!found.includes(clean)) found.push(clean);
         if (found.length >= limit) break;
       } catch {
@@ -388,23 +393,23 @@ export async function crawlSite(
   onProgress?: (count: number) => void,
 ): Promise<CrawledPage[]> {
   try {
-    const mappedPages = await crawlWithFirecrawlMap(startUrl, maxPages);
-    if (mappedPages.length > 0) {
-      onProgress?.(mappedPages.length);
-      return mappedPages;
-    }
-  } catch (error) {
-    console.warn("Full-site mapping unavailable; trying recursive reading.", error);
-  }
-
-  try {
     const completePages = await crawlWithFirecrawl(startUrl, maxPages);
     if (completePages.length > 0) {
       onProgress?.(completePages.length);
       return completePages;
     }
   } catch (error) {
-    console.warn("Full-site reader unavailable; using built-in crawler.", error);
+    console.warn("Full-site crawl unavailable; trying mapped reading.", error);
+  }
+
+  try {
+    const mappedPages = await crawlWithFirecrawlMap(startUrl, maxPages);
+    if (mappedPages.length > 0) {
+      onProgress?.(mappedPages.length);
+      return mappedPages;
+    }
+  } catch (error) {
+    console.warn("Full-site mapping unavailable; using built-in crawler.", error);
   }
 
   const origin = new URL(startUrl).origin;
@@ -412,7 +417,7 @@ export async function crawlSite(
   const visited = new Set<string>();
 
   const sitemapUrls = await urlsFromSitemap(origin, maxPages);
-  const queue: string[] = sitemapUrls.length > 0 ? [...sitemapUrls] : [startUrl];
+  const queue: string[] = sitemapUrls.length > 0 ? [...sitemapUrls] : [canonicalPageUrl(new URL(startUrl))];
   const followLinks = sitemapUrls.length === 0;
 
   while (queue.length > 0 && pages.length < maxPages) {
@@ -434,7 +439,8 @@ export async function crawlSite(
       if (meta) text = [meta, text].filter(Boolean).join("\n");
     }
     if (text.length > 40) {
-      pages.push({ url, title: title || url, text });
+      const cleanUrl = canonicalPageUrl(new URL(url));
+      pages.push({ url: cleanUrl, title: title || cleanUrl, text });
       onProgress?.(pages.length);
     }
 
@@ -444,7 +450,7 @@ export async function crawlSite(
         try {
           const next = new URL(match[1]!, url);
           if (!sameSite(next, new URL(origin)) || SKIP_EXT.test(next.pathname)) continue;
-          const clean = `${next.origin}${next.pathname.replace(/\/$/, "")}`;
+          const clean = canonicalPageUrl(next);
           if (!visited.has(clean) && !queue.includes(clean)) queue.push(clean);
         } catch {
           // ignore malformed links
@@ -458,7 +464,7 @@ export async function crawlSite(
   if (total < pages.length * 800 + 400) {
     const bundle = await textFromScripts(origin, startUrl);
     if (bundle.length > 200) {
-      pages.push({ url: `${origin}/`, title: "Full website content", text: bundle });
+      pages.push({ url: canonicalPageUrl(new URL(origin)), title: "Full website content", text: bundle });
       onProgress?.(pages.length);
     }
   }

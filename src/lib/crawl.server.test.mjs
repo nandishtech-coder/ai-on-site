@@ -3,12 +3,21 @@ import { test } from "node:test";
 
 import { buildChunkRows, crawlSite, chunkText } from "./crawl.server.ts";
 
-test("maps and reads more than two pages using the linked reader credentials", async () => {
+test("uses the full-site crawl to find all pages and deduplicate www aliases", async () => {
   const urls = [
+    "https://www.example.test/",
     "https://example.test/",
+    "https://www.example.test/about",
+    "https://www.example.test/services",
+    "https://www.example.test/contact",
+    "https://www.example.test/projects",
+  ];
+  const expectedUrls = [
+    "https://example.test",
     "https://example.test/about",
     "https://example.test/services",
     "https://example.test/contact",
+    "https://example.test/projects",
   ];
   const oldFetch = globalThis.fetch;
   const oldConnectionKey = process.env["FIRECRAWL_API_KEY"];
@@ -22,25 +31,13 @@ test("maps and reads more than two pages using the linked reader credentials", a
     assert.equal(headers.get("Authorization"), "Bearer test-lovable-key");
     assert.equal(headers.get("X-Connection-Api-Key"), "test-connection-key");
 
-    if (requestUrl.endsWith("/map")) {
-      return new Response(JSON.stringify({ success: true, links: urls.map((url) => ({ url })) }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-    if (requestUrl.endsWith("/batch/scrape")) {
+    if (requestUrl.endsWith("/crawl")) {
       const body = JSON.parse(String(init?.body));
-      assert.deepEqual(body.urls, urls);
-      return new Response(JSON.stringify({ success: true, id: "batch-1", status: "processing" }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-    if (requestUrl.endsWith("/batch/scrape/batch-1")) {
       return new Response(
         JSON.stringify({
           success: true,
           status: "completed",
+          total: urls.length,
           data: urls.map((url, index) => ({
             markdown: `Page ${index + 1} contains enough readable website content for training and search.`,
             metadata: { sourceURL: url, title: `Page ${index + 1}`, statusCode: 200 },
@@ -54,8 +51,8 @@ test("maps and reads more than two pages using the linked reader credentials", a
 
   try {
     const pages = await crawlSite("https://example.test/", 20);
-    assert.equal(pages.length, 4);
-    assert.deepEqual(pages.map((page) => page.url), urls.map((url) => url.replace(/\/$/, "")));
+    assert.equal(pages.length, 5);
+    assert.deepEqual(pages.map((page) => page.url), expectedUrls);
   } finally {
     globalThis.fetch = oldFetch;
     if (oldConnectionKey === undefined) delete process.env["FIRECRAWL_API_KEY"];
