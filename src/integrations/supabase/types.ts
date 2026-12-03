@@ -37,6 +37,7 @@ export type Database = {
           system_prompt: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           avatar_key?: string
           crawl_error?: string | null
@@ -89,16 +90,17 @@ export type Database = {
           bot_id: string
           created_at: string
           id: string
-          messages: Json
+          messages: NonNullable<Json>
           updated_at: string
           visitor_email: string | null
         }
+        ComputedFields: never
         Insert: {
           answered_count?: number
           bot_id: string
           created_at?: string
           id?: string
-          messages?: Json
+          messages?: NonNullable<Json>
           updated_at?: string
           visitor_email?: string | null
         }
@@ -107,7 +109,7 @@ export type Database = {
           bot_id?: string
           created_at?: string
           id?: string
-          messages?: Json
+          messages?: NonNullable<Json>
           updated_at?: string
           visitor_email?: string | null
         }
@@ -123,6 +125,7 @@ export type Database = {
       }
       leads: {
         Row: {
+          address: string | null
           bot_id: string
           conversation_id: string | null
           created_at: string
@@ -132,7 +135,9 @@ export type Database = {
           phone: string | null
           question: string | null
         }
+        ComputedFields: never
         Insert: {
+          address?: string | null
           bot_id: string
           conversation_id?: string | null
           created_at?: string
@@ -143,6 +148,7 @@ export type Database = {
           question?: string | null
         }
         Update: {
+          address?: string | null
           bot_id?: string
           conversation_id?: string | null
           created_at?: string
@@ -179,6 +185,7 @@ export type Database = {
           upi_id: string | null
           upi_name: string | null
         }
+        ComputedFields: never
         Insert: {
           id?: number
           qr_image?: string | null
@@ -210,6 +217,7 @@ export type Database = {
           title: string | null
           url: string
         }
+        ComputedFields: never
         Insert: {
           bot_id: string
           content: string
@@ -253,6 +261,7 @@ export type Database = {
           status: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           amount: string
           created_at?: string
@@ -285,6 +294,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           extra_messages?: number
           updated_at?: string
@@ -303,6 +313,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           id?: string
           role: Database["public"]["Enums"]["app_role"]
@@ -329,7 +340,7 @@ export type Database = {
         Returns: boolean
       }
       admin_list_users_with_credits: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           bots: number
           created_at: string
@@ -340,12 +351,15 @@ export type Database = {
           plan: string
         }[]
       }
-      admin_report: { Args: never; Returns: Json }
+      admin_report: { Args: Record<PropertyKey, never>; Returns: Json }
       admin_review_subscription: {
         Args: { p_approve: boolean; p_request_id: string }
         Returns: boolean
       }
-      admin_subscription_report: { Args: never; Returns: Json }
+      admin_subscription_report: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
       admin_update_payment_settings: {
         Args: {
           p_qr_image: string
