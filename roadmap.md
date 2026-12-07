@@ -15,3 +15,4 @@
 - [ ] Remove the runtime requirement for the Supabase service-role key from Vercel by using authenticated, policy-scoped operations and narrowly authorized database functions where needed.
 - [ ] Diagnose and fix the live-preview chatbot's generic failure response.
 - [ ] Ask for name, email, phone, and address after the second visitor message; save and display the lead.
+- [ ] Restrict embedded chat, reply generation, and lead submission to the bot's saved website domain.

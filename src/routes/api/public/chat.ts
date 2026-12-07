@@ -2,18 +2,23 @@ import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 
 import { getPlan } from "@/lib/plans";
+import { corsOrigin, isAllowedBotRequest } from "@/lib/embed-origin";
 
-const CORS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type",
-  "Access-Control-Expose-Headers": "X-Helix-Conversation",
-};
+function corsHeaders(request: Request) {
+  const origin = corsOrigin(request);
+  return {
+    ...(origin ? { "Access-Control-Allow-Origin": origin } : {}),
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+    "Access-Control-Expose-Headers": "X-Helix-Conversation",
+    Vary: "Origin",
+  };
+}
 
-const json = (body: unknown, status = 200) =>
+const json = (body: unknown, request: Request, status = 200) =>
   new Response(JSON.stringify(body), {
     status,
-    headers: { ...CORS, "Content-Type": "application/json" },
+    headers: { ...corsHeaders(request), "Content-Type": "application/json" },
   });
 
 const ChatInput = z.object({
@@ -40,18 +45,24 @@ const LeadInput = z.object({
 export const Route = createFileRoute("/api/public/chat")({
   server: {
     handlers: {
-      OPTIONS: async () => new Response(null, { status: 204, headers: CORS }),
+      OPTIONS: async ({ request }) => new Response(null, { status: 204, headers: corsHeaders(request) }),
 
       GET: async ({ request }) => {
         const botId = new URL(request.url).searchParams.get("botId") ?? "";
-        if (!z.string().uuid().safeParse(botId).success) return json({ error: "Invalid bot id" }, 400);
+        if (!z.string().uuid().safeParse(botId).success) return json({ error: "Invalid bot id" }, request, 400);
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
         const { data: bot } = await supabaseAdmin
           .from("bots")
-          .select("name, primary_color, greeting_message, avatar_key, show_branding, lead_capture_enabled, plan, is_active")
+          .select("domain, name, primary_color, greeting_message, avatar_key, show_branding, lead_capture_enabled, plan, is_active")
           .eq("id", botId)
           .maybeSingle();
-        if (!bot || !bot.is_active) return json({ error: "Chatbot not found" }, 404);
+        if (!bot || !bot.is_active) return json({ error: "Chatbot not found" }, request, 404);
+        if (!isAllowedBotRequest(bot.domain, request)) {
+          return json({
+            blocked: true,
+            message: "This chatbot is only available on the website it was set up for.",
+          }, request);
+        }
         return json({
           name: bot.name,
           primaryColor: bot.primary_color,
@@ -59,7 +70,7 @@ export const Route = createFileRoute("/api/public/chat")({
           avatar: bot.avatar_key,
           showBranding: bot.plan === "free" ? true : bot.show_branding,
           leadCapture: bot.lead_capture_enabled,
-        });
+        }, request);
       },
 
       POST: async ({ request }) => {
@@ -67,17 +78,20 @@ export const Route = createFileRoute("/api/public/chat")({
         try {
           raw = await request.json();
         } catch {
-          return json({ error: "Invalid JSON" }, 400);
+          return json({ error: "Invalid JSON" }, request, 400);
         }
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
         if ((raw as { type?: string })?.type === "lead") {
           const parsed = LeadInput.safeParse(raw);
-          if (!parsed.success) return json({ error: "Please enter your name and a valid email." }, 400);
+          if (!parsed.success) return json({ error: "Please enter your name and a valid email." }, request, 400);
           const d = parsed.data;
-          const { data: bot } = await supabaseAdmin.from("bots").select("id, is_active, lead_capture_enabled").eq("id", d.botId).maybeSingle();
-          if (!bot || !bot.is_active) return json({ error: "Chatbot not found" }, 404);
-          if (!bot.lead_capture_enabled) return json({ error: "Contact collection is off for this chatbot." }, 403);
+          const { data: bot } = await supabaseAdmin.from("bots").select("id, domain, is_active, lead_capture_enabled").eq("id", d.botId).maybeSingle();
+          if (!bot || !bot.is_active) return json({ error: "Chatbot not found" }, request, 404);
+          if (!isAllowedBotRequest(bot.domain, request)) {
+            return json({ error: "This chatbot is only available on the website it was set up for.", blocked: true }, request, 403);
+          }
+          if (!bot.lead_capture_enabled) return json({ error: "Contact collection is off for this chatbot." }, request, 403);
           const { error } = await supabaseAdmin.from("leads").insert({
             bot_id: d.botId,
             conversation_id: d.conversationId ?? null,
@@ -86,7 +100,7 @@ export const Route = createFileRoute("/api/public/chat")({
             phone: d.phone ?? null,
             question: d.question ?? null,
           });
-          if (error) return json({ error: "Could not save your details." }, 500);
+          if (error) return json({ error: "Could not save your details." }, request, 500);
           if (d.conversationId) {
             await supabaseAdmin
               .from("conversations")
@@ -94,15 +108,18 @@ export const Route = createFileRoute("/api/public/chat")({
               .eq("id", d.conversationId)
               .eq("bot_id", d.botId);
           }
-          return json({ ok: true });
+          return json({ ok: true }, request);
         }
 
         const parsed = ChatInput.safeParse(raw);
-        if (!parsed.success) return json({ error: "Invalid request" }, 400);
+        if (!parsed.success) return json({ error: "Invalid request" }, request, 400);
         const input = parsed.data;
 
         const { data: bot } = await supabaseAdmin.from("bots").select("*").eq("id", input.botId).maybeSingle();
-        if (!bot || !bot.is_active) return json({ error: "Chatbot not found" }, 404);
+        if (!bot || !bot.is_active) return json({ error: "Chatbot not found" }, request, 404);
+        if (!isAllowedBotRequest(bot.domain, request)) {
+          return json({ error: "This chatbot is only available on the website it was set up for.", blocked: true }, request, 403);
+        }
 
         const plan = getPlan(bot.plan);
         const { data: extra } = await supabaseAdmin
@@ -111,7 +128,7 @@ export const Route = createFileRoute("/api/public/chat")({
           .eq("user_id", bot.user_id)
           .maybeSingle();
         if (bot.message_count >= plan.messages + (extra?.extra_messages ?? 0)) {
-          return json({ error: "This chatbot has reached its monthly message limit." }, 429);
+          return json({ error: "This chatbot has reached its monthly message limit." }, request, 429);
         }
 
         const { createAiGatewayContext, getSafeAiFailure } = await import("@/lib/ai.server");
@@ -151,10 +168,10 @@ export const Route = createFileRoute("/api/public/chat")({
         } catch (error) {
           console.error("retrieval failed", error);
           const failure = getSafeAiFailure(error, "I couldn't search the saved website data. Please try again shortly.");
-          return json({ error: failure.message }, failure.statusCode);
+          return json({ error: failure.message }, request, failure.statusCode);
         }
 
-        if (!ai) return json({ error: "The chat service is unavailable. Please try again." }, 502);
+        if (!ai) return json({ error: "The chat service is unavailable. Please try again." }, request, 502);
         const gateway = ai;
 
         const system = [
@@ -223,7 +240,7 @@ export const Route = createFileRoute("/api/public/chat")({
 
         return new Response(stream, {
           headers: {
-            ...CORS,
+            ...corsHeaders(request),
             "Content-Type": "text/plain; charset=utf-8",
             ...(conversationId ? { "X-Helix-Conversation": conversationId } : {}),
           },

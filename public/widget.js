@@ -14,11 +14,18 @@
   };
 
   fetch(api + "?botId=" + encodeURIComponent(botId))
-    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (r) {
+      return r.json().then(function (cfg) {
+        return r.ok ? cfg : { blocked: true, message: cfg.error || "This chatbot is unavailable here." };
+      });
+    })
     .then(function (cfg) { if (cfg) mount(cfg); })
-    .catch(function () {});
+    .catch(function () {
+      mount({ blocked: true, message: "This chatbot is unavailable on this website." });
+    });
 
   function mount(cfg) {
+    var blocked = cfg.blocked === true;
     var host = document.createElement("div");
     host.style.cssText = "position:fixed;bottom:20px;right:20px;z-index:2147483000;";
     document.body.appendChild(host);
@@ -38,7 +45,7 @@
       ".b{background:#fff;border:1px solid #e5e5ea;align-self:flex-start}" +
       ".u{background:" + c + ";color:#fff;align-self:flex-end}" +
       ".ft{display:flex;gap:6px;padding:10px;border-top:1px solid #eee}" +
-      ".ft input{flex:1;border:1px solid #ddd;border-radius:10px;padding:9px 11px;font-size:14px;outline:none}" +
+      ".ft input{flex:1;border:1px solid #ddd;border-radius:10px;padding:9px 11px;font-size:14px;outline:none}.ft input:disabled,.ft button:disabled{opacity:.55;cursor:not-allowed}" +
       ".ft button,.lead button{background:" + c + ";color:#fff;border:0;border-radius:10px;padding:0 14px;cursor:pointer;font-size:14px}" +
       ".lead{display:flex;flex-direction:column;gap:6px;background:#fff;border:1px solid #e5e5ea;border-radius:12px;padding:10px}" +
       ".lead input{border:1px solid #ddd;border-radius:8px;padding:7px 9px;font-size:13px}.lead button{padding:8px}" +
@@ -55,9 +62,15 @@
     var form = root.querySelector("form");
     var input = form.querySelector("input");
     root.querySelector(".av").textContent = AVATARS[cfg.avatar] || "✦";
-    root.querySelector(".nm").textContent = cfg.name;
+    root.querySelector(".nm").textContent = blocked ? "Chat unavailable" : (cfg.name || "Chat");
     root.querySelector(".btn").onclick = function () { win.classList.toggle("open"); input.focus(); };
     root.querySelector(".x").onclick = function () { win.classList.remove("open"); };
+    if (blocked) {
+      input.disabled = true;
+      input.placeholder = "Chat unavailable";
+      form.querySelector("button").disabled = true;
+      root.querySelector(".btn").setAttribute("aria-label", "Chat unavailable");
+    }
 
     var history = [];
     var conversationId = null;
@@ -93,7 +106,7 @@
       msgs.scrollTop = msgs.scrollHeight;
       return el;
     }
-    add("b", cfg.greeting);
+    add("b", blocked ? (cfg.message || "This chatbot is only available on the website it was set up for.") : (cfg.greeting || "Hello! How can I help?"));
 
     function showLead(question) {
       if (!cfg.leadCapture || leadShown) return;
@@ -126,6 +139,7 @@
 
     form.onsubmit = function (e) {
       e.preventDefault();
+      if (blocked) return;
       var text = input.value.trim();
       if (!text || busy) return;
       input.value = "";
